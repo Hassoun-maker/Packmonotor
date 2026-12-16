@@ -85,26 +85,36 @@ function update(c) {
 }
 function handleLine(line) {
   line = line.trim();
-  if (line.indexOf("CUTOFF") === 0) {
+  if (!line) return;
+  if (line.indexOf("CUTOFF") >= 0) {
     document.getElementById("alert").style.display = "block";
     return;
   }
-  var m = line.match(/C1\s+(-?[\d.]+)\s+C2\s+(-?[\d.]+)\s+C3\s+(-?[\d.]+)/);
+  var m = line.match(/C1\s*(-?[\d.]+)\s*C2\s*(-?[\d.]+)\s*C3\s*(-?[\d.]+)/);
   if (m) {
     document.getElementById("alert").style.display = "none";
     update([parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3])]);
   }
 }
-function onData(event) {
-  var text = new TextDecoder().decode(event.target.value);
+
+var gotBytes = 0;
+function onData(view) {
+  if (!view) return;
+  var bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  gotBytes += bytes.length;
+  var text = new TextDecoder().decode(bytes);
+  document.getElementById("raw").textContent =
+    "Last data: " + (text.trim() || "(blank)") + "  [" + gotBytes + " bytes]";
   buffer += text;
-  document.getElementById("raw").textContent = "Last data: " + (text.trim() || "(blank)");
   var idx;
   while ((idx = buffer.indexOf("\n")) >= 0) {
     handleLine(buffer.slice(0, idx));
     buffer = buffer.slice(idx + 1);
   }
+  if (buffer.length > 200) buffer = "";   // a line that never ends: start over
 }
+
+var dataTimer = null;
 
 document.getElementById("connect").onclick = async function () {
   if (!navigator.bluetooth) {
@@ -122,12 +132,23 @@ document.getElementById("connect").onclick = async function () {
     device.addEventListener("gattserverdisconnected", function () {
       statusEl.textContent = "Disconnected";
     });
+    // the event fires on the device object, and the data arrives inside event.target.value
+    device.addEventListener("characteristicvaluechanged", function (event) {
+      onData(event.target.value);
+    });
     var server = await device.gatt.connect();
     var service = await server.getPrimaryService(SERVICE);
     var ch = await service.getCharacteristic(CHAR);
     await ch.startNotifications();
-    ch.addEventListener("characteristicvaluechanged", onData);
     statusEl.textContent = "Connected: " + (device.name || "HM-10");
+
+    // say so if nothing at all arrives
+    var atConnect = gotBytes;
+    if (dataTimer) clearTimeout(dataTimer);
+    dataTimer = setTimeout(function () {
+      if (gotBytes === atConnect) statusEl.textContent =
+        "Connected, but no data. Check the 1k/2k divider into HM-10 RX and the TX/RX wires.";
+    }, 5000);
   } catch (e) {
     statusEl.textContent = "Error: " + e.message;
   }
