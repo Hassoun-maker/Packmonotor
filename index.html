@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pack Monitor</title>
+<style>
+  :root { --bg:#0f1720; --card:#1c2933; --text:#e8f0f4; --mute:#8ea0ac; --btn:#6bb6d6; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:20px; background:var(--bg); color:var(--text);
+         font-family:-apple-system, system-ui, Helvetica, Arial, sans-serif; }
+  .wrap { max-width:640px; margin:0 auto; }
+  .top { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+  #status { color:var(--mute); font-size:15px; }
+  button { border:0; border-radius:999px; padding:12px 22px; font-size:17px; font-weight:600;
+           background:var(--btn); color:#06222e; }
+  button.alt { background:var(--card); color:var(--text); }
+  #pack { font-size:96px; font-weight:700; margin:30px 0 4px; }
+  #pack span { font-size:48px; color:var(--mute); }
+  .note { color:var(--mute); margin:0 0 24px; }
+  .cells { display:flex; gap:12px; }
+  .cell { flex:1; text-align:center; }
+  .tube { height:260px; background:var(--card); border-radius:22px; position:relative; overflow:hidden; }
+  .fill { position:absolute; left:0; right:0; bottom:0; height:0%; transition:height .4s, background .4s; }
+  .v { font-size:22px; font-weight:600; margin-top:10px; }
+  .p { color:var(--mute); font-size:15px; }
+  #alert { display:none; margin-top:20px; padding:14px; border-radius:14px; background:#5a1d1d; text-align:center; font-weight:600; }
+  .row { display:flex; gap:10px; margin-top:24px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div id="status">Not connected</div>
+    <button id="connect">Connect</button>
+  </div>
+
+  <div id="pack">--<span>%</span></div>
+  <p class="note">Pack percentage follows the weakest cell.</p>
+
+  <div class="cells">
+    <div class="cell"><div class="tube"><div class="fill" id="f0"></div></div><div class="v" id="v0">--</div><div class="p" id="p0">Cell 1</div></div>
+    <div class="cell"><div class="tube"><div class="fill" id="f1"></div></div><div class="v" id="v1">--</div><div class="p" id="p1">Cell 2</div></div>
+    <div class="cell"><div class="tube"><div class="fill" id="f2"></div></div><div class="v" id="v2">--</div><div class="p" id="p2">Cell 3</div></div>
+  </div>
+
+  <p class="note" id="raw">Last data: none yet</p>
+  <div id="alert">CUTOFF: load switched off</div>
+
+  <div class="row">
+    <button class="alt" id="demo">Try demo</button>
+  </div>
+</div>
+
+<script>
+var SERVICE = "0000ffe0-0000-1000-8000-00805f9b34fb";
+var CHAR = "0000ffe1-0000-1000-8000-00805f9b34fb";
+var statusEl = document.getElementById("status");
+var buffer = "";
+var demoTimer = null;
+
+function pct(v) {
+  var p = (v - 3.0) / 1.2 * 100;
+  if (p < 0) p = 0;
+  if (p > 100) p = 100;
+  return p;
+}
+function colorFor(p) {
+  var r, g;
+  if (p > 50) { r = Math.round((100 - p) * 5.1); g = 255; }
+  else { r = 255; g = Math.round(p * 5.1); }
+  return "rgb(" + r + "," + g + ",0)";
+}
+function update(c) {
+  var weakest = 100;
+  for (var i = 0; i < 3; i++) {
+    var p = pct(c[i]);
+    if (p < weakest) weakest = p;
+    document.getElementById("f" + i).style.height = p + "%";
+    document.getElementById("f" + i).style.background = colorFor(p);
+    document.getElementById("v" + i).textContent = c[i].toFixed(2) + " V";
+    document.getElementById("p" + i).textContent = "Cell " + (i + 1) + " - " + Math.round(p) + "%";
+  }
+  document.getElementById("pack").innerHTML = Math.round(weakest) + "<span>%</span>";
+}
+function handleLine(line) {
+  line = line.trim();
+  if (line.indexOf("CUTOFF") === 0) {
+    document.getElementById("alert").style.display = "block";
+    return;
+  }
+  var m = line.match(/C1\s+(-?[\d.]+)\s+C2\s+(-?[\d.]+)\s+C3\s+(-?[\d.]+)/);
+  if (m) {
+    document.getElementById("alert").style.display = "none";
+    update([parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3])]);
+  }
+}
+function onData(event) {
+  var text = new TextDecoder().decode(event.target.value);
+  buffer += text;
+  document.getElementById("raw").textContent = "Last data: " + (text.trim() || "(blank)");
+  var idx;
+  while ((idx = buffer.indexOf("\n")) >= 0) {
+    handleLine(buffer.slice(0, idx));
+    buffer = buffer.slice(idx + 1);
+  }
+}
+
+document.getElementById("connect").onclick = async function () {
+  if (!navigator.bluetooth) {
+    statusEl.textContent = "No Bluetooth here. Open this page in Bluefy.";
+    return;
+  }
+  try {
+    if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
+    statusEl.textContent = "Choose your HM-10...";
+    var device = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: [SERVICE]
+    });
+    statusEl.textContent = "Connecting...";
+    device.addEventListener("gattserverdisconnected", function () {
+      statusEl.textContent = "Disconnected";
+    });
+    var server = await device.gatt.connect();
+    var service = await server.getPrimaryService(SERVICE);
+    var ch = await service.getCharacteristic(CHAR);
+    await ch.startNotifications();
+    ch.addEventListener("characteristicvaluechanged", onData);
+    statusEl.textContent = "Connected: " + (device.name || "HM-10");
+  } catch (e) {
+    statusEl.textContent = "Error: " + e.message;
+  }
+};
+
+document.getElementById("demo").onclick = function () {
+  if (demoTimer) clearInterval(demoTimer);
+  var t = 0;
+  demoTimer = setInterval(function () {
+    t += 0.1;
+    update([3.9 + 0.3 * Math.sin(t), 3.6 + 0.3 * Math.sin(t + 1), 3.3 + 0.3 * Math.sin(t + 2)]);
+  }, 300);
+  statusEl.textContent = "Demo mode";
+};
+</script>
+</body>
+</html>
